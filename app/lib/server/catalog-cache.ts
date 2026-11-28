@@ -1,8 +1,3 @@
-type CatalogKv = {
-  get(key: string, type: 'json'): Promise<unknown>;
-  put(key: string, value: string, options?: { expirationTtl: number }): Promise<void>;
-};
-
 /** Matches Next `cacheLife('hours')`: revalidate 1h, expire 24h. */
 export const CATALOG_CACHE_REVALIDATE_SECONDS = 3600;
 export const CATALOG_CACHE_EXPIRE_SECONDS = 86400;
@@ -44,13 +39,8 @@ function memorySet<T>(key: string, value: T) {
   memory.set(key, { expiresAt: Date.now() + TTL_MS, value });
 }
 
-let catalogKv: CatalogKv | undefined;
-
-/** Bind Workers KV so catalog queries persist across isolates (like Next `use cache`). */
-export function bindCatalogCache(kv: CatalogKv | undefined) {
-  if (kv) catalogKv = kv;
-}
-
+// Cloudflare: the Workers Cache API (`caches.default`) is free and per-colo, unlike KV
+// whose free tier caps writes at 1,000/day.
 function edgeRequest(key: string) {
   // Cache API keys must be https URLs. `.local` hosts are rejected.
   return new Request(`https://example.com/books-catalog-cache/v1/${encodeURIComponent(key)}`);
@@ -72,16 +62,6 @@ function envFlag(name: string) {
 }
 
 async function platformGet<T>(key: string): Promise<T | undefined> {
-  try {
-    if (catalogKv) {
-      const value = await catalogKv.get(key, 'json');
-      if (value != null) return value as T;
-      return;
-    }
-  } catch {
-    // KV optional / not bound.
-  }
-
   try {
     if (isVercel()) {
       const { getCache } = await import('@vercel/functions');
@@ -116,17 +96,6 @@ async function platformGet<T>(key: string): Promise<T | undefined> {
 }
 
 async function platformSet<T>(key: string, value: T): Promise<void> {
-  try {
-    if (catalogKv) {
-      await catalogKv.put(key, JSON.stringify(value), {
-        expirationTtl: CATALOG_CACHE_REVALIDATE_SECONDS
-      });
-      return;
-    }
-  } catch {
-    // KV optional / not bound.
-  }
-
   try {
     if (isVercel()) {
       const { getCache } = await import('@vercel/functions');
